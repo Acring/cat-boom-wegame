@@ -13,6 +13,7 @@ import {
   matches,
   newGame,
   previewSwap,
+  resolveSwap,
   RoundEvent,
   RuleModifiers,
   validSwap,
@@ -41,6 +42,8 @@ export interface BossProfile {
   tagline: string;
   maxHp: number;
   skillPeriod: number; // 0 表示被动常驻；>0 表示每 N 个 Boss 回合触发一次主动技能
+  maxSafeDamage: number; // 高伤回避线：预演全回合原始伤害超过该值的走法会被尽量避开
+  preferredDamage: number; // 安全范围内的目标舒适伤害
   traitShort: string;
   accentColor: string;
   barFillColor: string;
@@ -146,6 +149,8 @@ export const BOSSES: readonly BossProfile[] = [
     tagline: '十只橘猫九只胖，见橘就抢！',
     maxHp: 65,
     skillPeriod: 0,
+    maxSafeDamage: 12,
+    preferredDamage: 6,
     traitShort: '专抢橘猫 · 消橘回血',
     accentColor: '#e67e22',
     barFillColor: '#ffd199',
@@ -158,6 +163,8 @@ export const BOSSES: readonly BossProfile[] = [
     tagline: '凌晨三点跑酷，见大猫就炸！',
     maxHp: 95,
     skillPeriod: 2,
+    maxSafeDamage: 18,
+    preferredDamage: 12,
     traitShort: '专炸大猫 · 每2回合造大猫',
     accentColor: '#3d383b',
     barFillColor: '#cbd5e1',
@@ -170,6 +177,8 @@ export const BOSSES: readonly BossProfile[] = [
     tagline: '优雅压迫感，全场我说了算！',
     maxHp: 120,
     skillPeriod: 2,
+    maxSafeDamage: 24,
+    preferredDamage: 20,
     traitShort: '高伤抢爆 · 每2回合叠盾造大猫',
     accentColor: '#c0392b',
     barFillColor: '#f5b7c8',
@@ -486,12 +495,13 @@ function isBossSkillDue(boss: BossProfile, bossTurnsTaken: number): boolean {
   return (bossTurnsTaken + 1) % boss.skillPeriod === 0;
 }
 
-/** 根据 Boss 性格评估当前棋盘，生成透明意图预告（并可直接用于 Boss 出手） */
+/** 根据 Boss 性格完整预演所有合法交换的全回合伤害，主动避开高伤走法并生成意图 */
 export function computeBossIntent(
   state: GameState,
   boss: BossProfile,
   bossTurnsTaken: number,
-  damageMultiplier = 1
+  damageMultiplier = 1,
+  boardHeat?: number
 ): BossIntent {
   const probe = cloneState(state);
   probe.player = 1;
@@ -523,9 +533,18 @@ export function computeBossIntent(
     };
   }
 
+  // 使用充足血量副本预演未减伤的全回合原始伤害：
+  // 1) 避免玩家残血时漏算后续收缩连锁的真实威力；
+  // 2) 按原始伤害判定高伤回避线，不抵消玩家“以小博大”等减伤收益。
+  const evalProbe = cloneState(probe);
+  evalProbe.hp = [9999, 9999];
+  evalProbe.shield = [0, 0];
+  const rawModifiers: RuleModifiers =
+    boardHeat !== undefined ? { boardHeat: clampBoardHeat(boardHeat) } : {};
+
   interface Candidate {
     swap: [number, number];
-    damage: number;
+    rawDamage: number;
     orangeCount: number;
     hasBlast: boolean;
     hasMerge: boolean;
@@ -534,31 +553,37 @@ export function computeBossIntent(
 
   const candidates: Candidate[] = [];
   for (const sw of swaps) {
-    const prev = previewSwap(probe, sw[0], sw[1], { damageMultiplier });
-    if (!prev.valid || !prev.event) continue;
-    const ev = prev.event;
-    const hasBlast = ev.waves.length > 0;
-    const hasMerge = ev.centers.length > 0;
+    const res = resolveSwap(evalProbe, sw[0], sw[1], rawModifiers);
+    if (!res.valid || res.events.length === 0) continue;
+    let rawDamage = 0;
+    let hasBlast = false;
+    let hasMerge = false;
     let orangeCount = 0;
-    for (const c of ev.cleared) {
-      if (ev.before[c]?.color === 0) orangeCount += 1;
+    for (const ev of res.events) {
+      rawDamage += ev.damage;
+      if (ev.waves.length > 0) hasBlast = true;
+      if (ev.centers.length > 0) hasMerge = true;
+      for (const c of ev.cleared) {
+        if (ev.before[c]?.color === 0) orangeCount += 1;
+      }
     }
 
-    let score = ev.damage;
+    const closeness = -Math.abs(rawDamage - boss.preferredDamage);
+    let score = rawDamage;
     if (boss.id === 'orange') {
-      // 大橘：眼里只有橘猫！有橘猫就优先抢橘猫
-      score = orangeCount > 0 ? 1000 + orangeCount * 25 + ev.damage : ev.damage;
+      // 大橘：在安全范围内优先吃橘猫，并靠近目标舒适伤害
+      score = (orangeCount > 0 ? 1000 + orangeCount * 20 : 0) + closeness * 8;
     } else if (boss.id === 'cow') {
-      // 奶牛猫：看到能引爆大猫就无脑发癫冲；否则偏中等随机
-      score = hasBlast ? 1000 + ev.damage * 3 : ev.damage;
+      // 奶牛猫：在安全范围内依然偏爱引爆大猫，否则贴近目标舒适伤害
+      score = (hasBlast ? 500 : 0) + closeness * 8 + rawDamage;
     } else {
-      // 哈基米：先抢爆高星猫，再抢高伤或造大猫
-      score = hasBlast ? 1200 + ev.damage * 4 : ev.damage * 2 + (hasMerge ? 18 : 0);
+      // 哈基米：在安全范围内严格追求最高原始总伤，同伤时优先抢爆 > 优先合成
+      score = rawDamage * 100 + (hasBlast ? 20 : 0) + (hasMerge ? 10 : 0);
     }
 
     candidates.push({
       swap: sw,
-      damage: ev.damage,
+      rawDamage,
       orangeCount,
       hasBlast,
       hasMerge,
@@ -579,32 +604,55 @@ export function computeBossIntent(
     };
   }
 
-  candidates.sort((a, b) => b.score - a.score);
+  const safeCandidates = candidates.filter((c) => c.rawDamage <= boss.maxSafeDamage);
+  let chosen: Candidate;
+  if (safeCandidates.length === 0) {
+    // 极端满屏雷兜底：全部走法都超标时，选择真实伤害最低的一步
+    candidates.sort((a, b) => a.rawDamage - b.rawDamage || a.orangeCount - b.orangeCount);
+    chosen = candidates[0];
+  } else {
+    safeCandidates.sort(
+      (a, b) =>
+        b.score - a.score ||
+        Math.abs(a.rawDamage - boss.preferredDamage) - Math.abs(b.rawDamage - boss.preferredDamage)
+    );
+    chosen = safeCandidates[0];
+    // 奶牛猫在没大猫可炸时，带一点“发癫感”：用独立 SeededRng 从安全前 3 个候选里确定性挑一个（兼容负数 seed）
+    if (boss.id === 'cow' && !chosen.hasBlast && safeCandidates.length > 1) {
+      const pool = Math.min(3, safeCandidates.length);
+      const pickRng = new SeededRng(state.seed + state.turn * 31 + bossTurnsTaken * 131);
+      const pick = pickRng.randiRange(0, pool - 1);
+      chosen = safeCandidates[pick];
+    }
+  }
 
-  let chosen = candidates[0];
-  // 奶牛猫在没大猫可炸时，带一点“发癫感”：从前 4 个候选里按确定性哈希挑一个
-  if (boss.id === 'cow' && !chosen.hasBlast && candidates.length > 1) {
-    const pool = Math.min(4, candidates.length);
-    const pick = (state.turn * 7 + bossTurnsTaken * 3 + state.seed) % pool;
-    chosen = candidates[pick];
+  let expectedDamage = chosen.rawDamage;
+  if (damageMultiplier !== 1 || chosen.rawDamage >= probe.hp[0]) {
+    const actualRes = resolveSwap(probe, chosen.swap[0], chosen.swap[1], {
+      ...rawModifiers,
+      damageMultiplier,
+    });
+    if (actualRes.valid && actualRes.events.length > 0) {
+      expectedDamage = actualRes.events.reduce((sum, ev) => sum + ev.damage, 0);
+    }
   }
 
   let actionDesc = '准备进攻';
   if (boss.id === 'orange' && chosen.orangeCount > 0) {
     actionDesc = chosen.hasBlast
-      ? `大橘想抢爆！预计 ${chosen.damage} 伤`
-      : `大橘盯上橘猫 · 预计 ${chosen.damage} 伤`;
+      ? `大橘想抢爆！预计 ${expectedDamage} 伤`
+      : `大橘盯上橘猫 · 预计 ${expectedDamage} 伤`;
   } else if (chosen.hasBlast) {
-    actionDesc = `${boss.name}想抢爆大猫！预计 ${chosen.damage} 伤`;
+    actionDesc = `${boss.name}想抢爆大猫！预计 ${expectedDamage} 伤`;
   } else if (chosen.hasMerge) {
-    actionDesc = `${boss.name}想合大猫 · 预计 ${chosen.damage} 伤`;
+    actionDesc = `${boss.name}想合大猫 · 预计 ${expectedDamage} 伤`;
   } else {
-    actionDesc = `${boss.name}准备出手 · 预计 ${chosen.damage} 伤`;
+    actionDesc = `${boss.name}准备出手 · 预计 ${expectedDamage} 伤`;
   }
 
   return {
     swap: chosen.swap,
-    expectedDamage: chosen.damage,
+    expectedDamage,
     orangeCount: chosen.orangeCount,
     hasBlast: chosen.hasBlast,
     hasMerge: chosen.hasMerge,

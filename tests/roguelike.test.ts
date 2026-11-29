@@ -29,6 +29,19 @@ function runRoguelikeTests() {
 
   // 1. 3 位猫梗 Boss 与 10 大流派祝福基础校验
   check(BOSSES.length === 3, 'Should define exactly 3 cat-meme bosses');
+  check(
+    BOSSES[0].maxSafeDamage === 12 &&
+      BOSSES[1].maxSafeDamage === 18 &&
+      BOSSES[2].maxSafeDamage === 24 &&
+      BOSSES[0].preferredDamage === 6 &&
+      BOSSES[1].preferredDamage === 12 &&
+      BOSSES[2].preferredDamage === 20,
+    'Boss difficulty damage thresholds must scale cleanly across stages 1 -> 2 -> 3'
+  );
+  check(
+    BOSSES.every((b) => b.preferredDamage > 0 && b.preferredDamage <= b.maxSafeDamage),
+    'Every boss preferredDamage must stay within (0, maxSafeDamage]'
+  );
   check(RELICS.length === 10, 'Should define 10 mechanism relics across 3 branches');
   const branches = new Set(RELICS.map((r) => r.branch));
   check(branches.size === 3, 'Should cover 3 distinct branches (blast/merge/collapse)');
@@ -179,6 +192,188 @@ function runRoguelikeTests() {
   check(hakimiSkill.triggered && hakimiSkill.shieldGained === 8, 'Hakimi must gain +8 shield on skill turn');
   check(hakimiState.shield?.[1] === 8, 'Hakimi shield state must reflect +8');
 
+  // 6d. Boss 全回合伤害预演与高伤回避验证（不改规则伤害，纯靠选步避开高伤棋子）
+  // 场景 A：第 1 关大橘盘面同时存在「原始超线但 0.7 减伤后落入安全线 (13~17 伤)」与「安全步 (<=12 伤)」
+  // 验证：1) 大橘避开高伤步；2) 开启以小博大 0.7 减伤后仍排除该临界高伤步、选步不变且 expectedDamage 精准对齐
+  let testedAvoidHigh = false;
+  for (let s = 1; s <= 120 && !testedAvoidHigh; s++) {
+    const st = createStageGameState(createRoguelikeRun(5000 + s));
+    const probe = cloneState(st);
+    probe.player = 1;
+    const heat = computeRoguelikeBoardHeat(0, st.turn);
+    const evals = findLegalSwaps(probe).map((sw) => {
+      const raw = resolveSwap(probe, sw[0], sw[1], { boardHeat: heat }).events.reduce((sum, ev) => sum + ev.damage, 0);
+      const reduced = resolveSwap(probe, sw[0], sw[1], { damageMultiplier: 0.7, boardHeat: heat }).events.reduce(
+        (sum, ev) => sum + ev.damage,
+        0
+      );
+      return { sw, raw, reduced };
+    });
+    const hasBorderlineHigh = evals.some(
+      (e) => e.raw > orangeBoss.maxSafeDamage && e.reduced <= orangeBoss.maxSafeDamage
+    );
+    const hasSafe = evals.some((e) => e.raw <= orangeBoss.maxSafeDamage);
+    if (hasBorderlineHigh && hasSafe) {
+      const intent = computeBossIntent(st, orangeBoss, 0, 1, heat);
+      check(intent.swap !== null, 'Boss must pick a valid swap when safe swaps exist');
+      const actualTotal = resolveSwap(probe, intent.swap![0], intent.swap![1], { boardHeat: heat }).events.reduce(
+        (sum, ev) => sum + ev.damage,
+        0
+      );
+      check(
+        actualTotal <= orangeBoss.maxSafeDamage,
+        `Stage 1 orange boss must avoid swaps above ${orangeBoss.maxSafeDamage} dmg (got ${actualTotal})`
+      );
+      check(
+        intent.expectedDamage === actualTotal,
+        'Boss intent expectedDamage must exactly match full-turn resolved damage'
+      );
+
+      const calmIntent = computeBossIntent(st, orangeBoss, 0, 0.7, heat);
+      check(
+        calmIntent.swap !== null &&
+          calmIntent.swap[0] === intent.swap![0] &&
+          calmIntent.swap[1] === intent.swap![1],
+        'Player damage reduction must not cause boss to switch into a borderline high-damage swap'
+      );
+      const calmTotal = resolveSwap(probe, calmIntent.swap![0], calmIntent.swap![1], {
+        damageMultiplier: 0.7,
+        boardHeat: heat,
+      }).events.reduce((sum, ev) => sum + ev.damage, 0);
+      check(
+        calmIntent.expectedDamage === calmTotal && calmTotal <= actualTotal,
+        'Reduced expectedDamage must match actual reduced damage and not exceed unreduced damage'
+      );
+      testedAvoidHigh = true;
+    }
+  }
+  check(testedAvoidHigh, 'Should find a stage 1 board with borderline high-damage (raw>12, reduced<=12) and safe swaps');
+
+  // 场景 B：多轮收缩连锁预演——只看第 1 轮 previewSwap 会误选的盘面，Boss 必须看穿后续连锁总伤并避开
+  const comboBoard = cloneState(fCombo);
+  comboBoard.player = 1;
+  const comboSwaps = findLegalSwaps(comboBoard);
+  const comboFullDmg = resolveSwap(comboBoard, ga, gb).events.reduce((sum, ev) => sum + ev.damage, 0);
+  check(
+    baseCombo.damage <= 2 && comboFullDmg > baseCombo.damage,
+    'Contraction combo swap must look safe in round 1 but exceed round-1 damage over full turn'
+  );
+  const strictBoss = { ...orangeBoss, maxSafeDamage: baseCombo.damage, preferredDamage: baseCombo.damage };
+  const comboEvalList = comboSwaps.map((sw) => ({
+    sw,
+    r1: previewSwap(comboBoard, sw[0], sw[1]).event!.damage,
+    full: resolveSwap(comboBoard, sw[0], sw[1]).events.reduce((s, e) => s + e.damage, 0),
+  }));
+  const hasRound1Trap = comboEvalList.some((c) => c.r1 <= strictBoss.maxSafeDamage && c.full > strictBoss.maxSafeDamage);
+  const hasTrulySafe = comboEvalList.some((c) => c.full <= strictBoss.maxSafeDamage);
+  check(hasRound1Trap && hasTrulySafe, 'Combo fixture must contain both a multi-round trap and a truly safe swap');
+  const strictIntent = computeBossIntent(comboBoard, strictBoss, 0);
+  check(strictIntent.swap !== null, 'Boss must choose a legal swap on combo fixture');
+  const strictActualDmg = resolveSwap(comboBoard, strictIntent.swap![0], strictIntent.swap![1]).events.reduce(
+    (s, e) => s + e.damage,
+    0
+  );
+  check(
+    strictActualDmg <= strictBoss.maxSafeDamage && strictIntent.expectedDamage === strictActualDmg,
+    `Boss must avoid multi-round trap exceeding ${strictBoss.maxSafeDamage} (got ${strictActualDmg})`
+  );
+
+  // 场景 C：极端满屏超标兜底——先断言全部候选原始总伤 > maxSafeDamage，再验证返回步为全盘原始总伤最低
+  const fallbackBoard = cloneState(fChain);
+  fallbackBoard.player = 1;
+  const zeroCapBoss = { ...orangeBoss, maxSafeDamage: 0, preferredDamage: 0 };
+  const allFallbackDmgs = findLegalSwaps(fallbackBoard).map((sw) =>
+    resolveSwap(fallbackBoard, sw[0], sw[1]).events.reduce((s, e) => s + e.damage, 0)
+  );
+  check(
+    allFallbackDmgs.length > 0 && allFallbackDmgs.every((d) => d > zeroCapBoss.maxSafeDamage),
+    'Fallback board must have all legal swaps exceeding maxSafeDamage'
+  );
+  const minFallbackDmg = Math.min(...allFallbackDmgs);
+  const fallbackIntent = computeBossIntent(fallbackBoard, zeroCapBoss, 0);
+  check(fallbackIntent.swap !== null, 'Boss must return a fallback swap when all swaps exceed maxSafeDamage');
+  const fallbackResolvedDmg = resolveSwap(
+    fallbackBoard,
+    fallbackIntent.swap![0],
+    fallbackIntent.swap![1]
+  ).events.reduce((s, e) => s + e.damage, 0);
+  check(
+    fallbackResolvedDmg === minFallbackDmg && fallbackIntent.expectedDamage === minFallbackDmg,
+    `When all swaps exceed maxSafeDamage, boss must pick minimum-damage swap (expected ${minFallbackDmg}, got ${fallbackResolvedDmg})`
+  );
+
+  // 场景 D：负数 seed 与奶牛猫安全池边界（1 / 2 / 3）+ 哈基米安全范围内严格最高伤 + 残血配护盾 + 无合法步
+  const negRun = createRoguelikeRun(-10190);
+  negRun.stageIndex = 1;
+  const negCowState = createStageGameState(negRun);
+  const negCowIntent = computeBossIntent(negCowState, cowBoss, 0, 1, computeRoguelikeBoardHeat(1, negCowState.turn));
+  check(negCowIntent.swap !== null, 'Cow boss must handle negative seeds without undefined index errors');
+
+  // 奶牛猫安全池大小为 1 / 2 / 3 均须安全无越界
+  const cowPoolProbe = cloneState(negCowState);
+  cowPoolProbe.player = 1;
+  const cowHeat = computeRoguelikeBoardHeat(1, cowPoolProbe.turn);
+  const cowSortedDmgs = findLegalSwaps(cowPoolProbe)
+    .map((sw) => resolveSwap(cowPoolProbe, sw[0], sw[1], { boardHeat: cowHeat }).events.reduce((s, e) => s + e.damage, 0))
+    .sort((a, b) => a - b);
+  for (const targetPoolSize of [1, 2, 3]) {
+    const cap = cowSortedDmgs[Math.min(targetPoolSize - 1, cowSortedDmgs.length - 1)];
+    const poolBoss = { ...cowBoss, maxSafeDamage: cap, preferredDamage: Math.min(cap, cowBoss.preferredDamage) };
+    const poolIntent = computeBossIntent(cowPoolProbe, poolBoss, 0, 1, cowHeat);
+    check(
+      poolIntent.swap !== null && poolIntent.expectedDamage <= cap,
+      `Cow boss with safe pool cap ${cap} must pick a valid safe swap`
+    );
+  }
+
+  // 哈基米：复现种子 4 第 3 关技能回合，必须严格选安全范围内原始总伤最高的步（不因爆发加分选低伤）
+  const hakimiSeed4Run = createRoguelikeRun(4);
+  hakimiSeed4Run.stageIndex = 2;
+  const hakimiSeed4State = createStageGameState(hakimiSeed4Run);
+  applyBossPreTurnSkill(hakimiSeed4State, hakimiBoss, 1);
+  const hHeat = computeRoguelikeBoardHeat(2, hakimiSeed4State.turn);
+  const hProbe = cloneState(hakimiSeed4State);
+  hProbe.player = 1;
+  const hSafeMax = Math.max(
+    ...findLegalSwaps(hProbe)
+      .map((sw) => resolveSwap(hProbe, sw[0], sw[1], { boardHeat: hHeat }).events.reduce((s, e) => s + e.damage, 0))
+      .filter((d) => d <= hakimiBoss.maxSafeDamage)
+  );
+  const hIntent = computeBossIntent(hakimiSeed4State, hakimiBoss, 1, 1, hHeat);
+  check(hIntent.swap !== null, 'Hakimi must pick a valid swap on seed 4');
+  const hResolved = resolveSwap(hProbe, hIntent.swap![0], hIntent.swap![1], { boardHeat: hHeat }).events.reduce(
+    (s, e) => s + e.damage,
+    0
+  );
+  check(
+    hResolved === hSafeMax,
+    `Hakimi must pick strictly maximum raw damage within maxSafeDamage (expected ${hSafeMax}, got ${hResolved})`
+  );
+
+  // 残血配护盾：Boss 选步按不受残血截断的原始总伤，但 expectedDamage 精确对齐实战结算（含护盾延缓提前判负）
+  const lowHpShieldBoard = cloneState(comboBoard);
+  lowHpShieldBoard.hp = [2, 65];
+  lowHpShieldBoard.shield = [10, 0];
+  const lowHpIntent = computeBossIntent(lowHpShieldBoard, orangeBoss, 0);
+  check(lowHpIntent.swap !== null, 'Boss must pick a valid swap against low-HP shielded player');
+  const lowHpActual = resolveSwap(lowHpShieldBoard, lowHpIntent.swap![0], lowHpIntent.swap![1]).events.reduce(
+    (s, e) => s + e.damage,
+    0
+  );
+  check(
+    lowHpIntent.expectedDamage === lowHpActual,
+    `Low-HP shielded expectedDamage (${lowHpIntent.expectedDamage}) must match actual resolved damage (${lowHpActual})`
+  );
+
+  // 无合法交换盘面：返回 swap: null 且 expectedDamage === 0
+  const emptyBoard = cloneState(orangeState);
+  emptyBoard.board = emptyBoard.board.map(() => null);
+  const noSwapIntent = computeBossIntent(emptyBoard, orangeBoss, 0);
+  check(
+    noSwapIntent.swap === null && noSwapIntent.expectedDamage === 0,
+    'Boss intent must gracefully return null swap when no legal swaps exist'
+  );
+
   // 7. 猫须雷达道具与提示引擎验证
   check(!hasHintRelic([]), 'Hint animations must be disabled by default without whisker_radar');
   check(!hasHintRelic(['paw_shield', 'chain_detonator']), 'Unrelated relics must not enable hints');
@@ -260,11 +455,22 @@ function runRoguelikeTests() {
         st = res.state;
       } else {
         applyBossPreTurnSkill(st, boss, simRun.bossTurnsTaken);
-        const intent = computeBossIntent(st, boss, simRun.bossTurnsTaken, simRun.calmDefuseActive ? 0.7 : 1);
-        if (!intent.swap) break;
         const stageHeat = computeRoguelikeBoardHeat(stage, st.turn);
+        const intent = computeBossIntent(
+          st,
+          boss,
+          simRun.bossTurnsTaken,
+          simRun.calmDefuseActive ? 0.7 : 1,
+          stageHeat
+        );
+        if (!intent.swap) break;
         const res = resolveSwap(st, intent.swap[0], intent.swap[1], buildBossModifiers(simRun, stageHeat));
         check(res.valid, `Stage ${stage} boss swap must resolve`);
+        const bossActualDmg = res.events.reduce((sum, ev) => sum + ev.damage, 0);
+        check(
+          bossActualDmg === intent.expectedDamage,
+          `Stage ${stage} boss resolved damage (${bossActualDmg}) must match predicted expectedDamage (${intent.expectedDamage})`
+        );
         applyBossPostTurnPassive(res.state, boss, res.events);
         simRun.calmDefuseActive = false;
         simRun.bossTurnsTaken += 1;

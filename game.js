@@ -1702,6 +1702,8 @@
       tagline: "\u5341\u53EA\u6A58\u732B\u4E5D\u53EA\u80D6\uFF0C\u89C1\u6A58\u5C31\u62A2\uFF01",
       maxHp: 65,
       skillPeriod: 0,
+      maxSafeDamage: 12,
+      preferredDamage: 6,
       traitShort: "\u4E13\u62A2\u6A58\u732B \xB7 \u6D88\u6A58\u56DE\u8840",
       accentColor: "#e67e22",
       barFillColor: "#ffd199"
@@ -1714,6 +1716,8 @@
       tagline: "\u51CC\u6668\u4E09\u70B9\u8DD1\u9177\uFF0C\u89C1\u5927\u732B\u5C31\u70B8\uFF01",
       maxHp: 95,
       skillPeriod: 2,
+      maxSafeDamage: 18,
+      preferredDamage: 12,
       traitShort: "\u4E13\u70B8\u5927\u732B \xB7 \u6BCF2\u56DE\u5408\u9020\u5927\u732B",
       accentColor: "#3d383b",
       barFillColor: "#cbd5e1"
@@ -1726,6 +1730,8 @@
       tagline: "\u4F18\u96C5\u538B\u8FEB\u611F\uFF0C\u5168\u573A\u6211\u8BF4\u4E86\u7B97\uFF01",
       maxHp: 120,
       skillPeriod: 2,
+      maxSafeDamage: 24,
+      preferredDamage: 20,
       traitShort: "\u9AD8\u4F24\u62A2\u7206 \xB7 \u6BCF2\u56DE\u5408\u53E0\u76FE\u9020\u5927\u732B",
       accentColor: "#c0392b",
       barFillColor: "#f5b7c8"
@@ -2016,7 +2022,7 @@
     if (boss.skillPeriod <= 0) return false;
     return (bossTurnsTaken + 1) % boss.skillPeriod === 0;
   }
-  function computeBossIntent(state, boss, bossTurnsTaken, damageMultiplier = 1) {
+  function computeBossIntent(state, boss, bossTurnsTaken, damageMultiplier = 1, boardHeat) {
     var _a;
     const probe = cloneState(state);
     probe.player = 1;
@@ -2036,28 +2042,38 @@
         headline: `${boss.name} \u6682\u65F6\u65E0\u8DEF\u53EF\u8D70`
       };
     }
+    const evalProbe = cloneState(probe);
+    evalProbe.hp = [9999, 9999];
+    evalProbe.shield = [0, 0];
+    const rawModifiers = boardHeat !== void 0 ? { boardHeat: clampBoardHeat(boardHeat) } : {};
     const candidates = [];
     for (const sw of swaps) {
-      const prev = previewSwap(probe, sw[0], sw[1], { damageMultiplier });
-      if (!prev.valid || !prev.event) continue;
-      const ev = prev.event;
-      const hasBlast = ev.waves.length > 0;
-      const hasMerge = ev.centers.length > 0;
+      const res = resolveSwap(evalProbe, sw[0], sw[1], rawModifiers);
+      if (!res.valid || res.events.length === 0) continue;
+      let rawDamage = 0;
+      let hasBlast = false;
+      let hasMerge = false;
       let orangeCount = 0;
-      for (const c of ev.cleared) {
-        if (((_a = ev.before[c]) == null ? void 0 : _a.color) === 0) orangeCount += 1;
+      for (const ev of res.events) {
+        rawDamage += ev.damage;
+        if (ev.waves.length > 0) hasBlast = true;
+        if (ev.centers.length > 0) hasMerge = true;
+        for (const c of ev.cleared) {
+          if (((_a = ev.before[c]) == null ? void 0 : _a.color) === 0) orangeCount += 1;
+        }
       }
-      let score = ev.damage;
+      const closeness = -Math.abs(rawDamage - boss.preferredDamage);
+      let score = rawDamage;
       if (boss.id === "orange") {
-        score = orangeCount > 0 ? 1e3 + orangeCount * 25 + ev.damage : ev.damage;
+        score = (orangeCount > 0 ? 1e3 + orangeCount * 20 : 0) + closeness * 8;
       } else if (boss.id === "cow") {
-        score = hasBlast ? 1e3 + ev.damage * 3 : ev.damage;
+        score = (hasBlast ? 500 : 0) + closeness * 8 + rawDamage;
       } else {
-        score = hasBlast ? 1200 + ev.damage * 4 : ev.damage * 2 + (hasMerge ? 18 : 0);
+        score = rawDamage * 100 + (hasBlast ? 20 : 0) + (hasMerge ? 10 : 0);
       }
       candidates.push({
         swap: sw,
-        damage: ev.damage,
+        rawDamage,
         orangeCount,
         hasBlast,
         hasMerge,
@@ -2076,26 +2092,46 @@
         headline: `${boss.name} \u6B63\u5728\u89C2\u5BDF\u68CB\u76D8`
       };
     }
-    candidates.sort((a, b) => b.score - a.score);
-    let chosen = candidates[0];
-    if (boss.id === "cow" && !chosen.hasBlast && candidates.length > 1) {
-      const pool = Math.min(4, candidates.length);
-      const pick = (state.turn * 7 + bossTurnsTaken * 3 + state.seed) % pool;
-      chosen = candidates[pick];
+    const safeCandidates = candidates.filter((c) => c.rawDamage <= boss.maxSafeDamage);
+    let chosen;
+    if (safeCandidates.length === 0) {
+      candidates.sort((a, b) => a.rawDamage - b.rawDamage || a.orangeCount - b.orangeCount);
+      chosen = candidates[0];
+    } else {
+      safeCandidates.sort(
+        (a, b) => b.score - a.score || Math.abs(a.rawDamage - boss.preferredDamage) - Math.abs(b.rawDamage - boss.preferredDamage)
+      );
+      chosen = safeCandidates[0];
+      if (boss.id === "cow" && !chosen.hasBlast && safeCandidates.length > 1) {
+        const pool = Math.min(3, safeCandidates.length);
+        const pickRng = new SeededRng(state.seed + state.turn * 31 + bossTurnsTaken * 131);
+        const pick = pickRng.randiRange(0, pool - 1);
+        chosen = safeCandidates[pick];
+      }
+    }
+    let expectedDamage = chosen.rawDamage;
+    if (damageMultiplier !== 1 || chosen.rawDamage >= probe.hp[0]) {
+      const actualRes = resolveSwap(probe, chosen.swap[0], chosen.swap[1], {
+        ...rawModifiers,
+        damageMultiplier
+      });
+      if (actualRes.valid && actualRes.events.length > 0) {
+        expectedDamage = actualRes.events.reduce((sum, ev) => sum + ev.damage, 0);
+      }
     }
     let actionDesc = "\u51C6\u5907\u8FDB\u653B";
     if (boss.id === "orange" && chosen.orangeCount > 0) {
-      actionDesc = chosen.hasBlast ? `\u5927\u6A58\u60F3\u62A2\u7206\uFF01\u9884\u8BA1 ${chosen.damage} \u4F24` : `\u5927\u6A58\u76EF\u4E0A\u6A58\u732B \xB7 \u9884\u8BA1 ${chosen.damage} \u4F24`;
+      actionDesc = chosen.hasBlast ? `\u5927\u6A58\u60F3\u62A2\u7206\uFF01\u9884\u8BA1 ${expectedDamage} \u4F24` : `\u5927\u6A58\u76EF\u4E0A\u6A58\u732B \xB7 \u9884\u8BA1 ${expectedDamage} \u4F24`;
     } else if (chosen.hasBlast) {
-      actionDesc = `${boss.name}\u60F3\u62A2\u7206\u5927\u732B\uFF01\u9884\u8BA1 ${chosen.damage} \u4F24`;
+      actionDesc = `${boss.name}\u60F3\u62A2\u7206\u5927\u732B\uFF01\u9884\u8BA1 ${expectedDamage} \u4F24`;
     } else if (chosen.hasMerge) {
-      actionDesc = `${boss.name}\u60F3\u5408\u5927\u732B \xB7 \u9884\u8BA1 ${chosen.damage} \u4F24`;
+      actionDesc = `${boss.name}\u60F3\u5408\u5927\u732B \xB7 \u9884\u8BA1 ${expectedDamage} \u4F24`;
     } else {
-      actionDesc = `${boss.name}\u51C6\u5907\u51FA\u624B \xB7 \u9884\u8BA1 ${chosen.damage} \u4F24`;
+      actionDesc = `${boss.name}\u51C6\u5907\u51FA\u624B \xB7 \u9884\u8BA1 ${expectedDamage} \u4F24`;
     }
     return {
       swap: chosen.swap,
-      expectedDamage: chosen.damage,
+      expectedDamage,
       orangeCount: chosen.orangeCount,
       hasBlast: chosen.hasBlast,
       hasMerge: chosen.hasMerge,
@@ -3736,7 +3772,14 @@
         await this.waitSec(0.5);
       }
       const mult = this.run.calmDefuseActive ? 0.7 : 1;
-      const chosenSwap = computeBossIntent(this.state, boss, this.run.bossTurnsTaken, mult).swap;
+      const boardHeat = computeRoguelikeBoardHeat(this.run.stageIndex, this.state.turn);
+      const chosenSwap = computeBossIntent(
+        this.state,
+        boss,
+        this.run.bossTurnsTaken,
+        mult,
+        boardHeat
+      ).swap;
       if (!chosenSwap) {
         this.state.player = 0;
         this.refreshPlayerTurnGuides();

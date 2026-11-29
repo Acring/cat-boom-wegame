@@ -1895,9 +1895,16 @@ export class CatBoomApp {
       await this.waitSec(0.5);
     }
 
-    // 2. 按当前棋盘与 Boss 习性实时选择出手交换
+    // 2. 按当前棋盘与 Boss 习性实时选择出手交换（传入同关热度，保证预演与实际结算一致）
     const mult = this.run.calmDefuseActive ? 0.7 : 1;
-    const chosenSwap = computeBossIntent(this.state, boss, this.run.bossTurnsTaken, mult).swap;
+    const boardHeat = computeRoguelikeBoardHeat(this.run.stageIndex, this.state.turn);
+    const chosenSwap = computeBossIntent(
+      this.state,
+      boss,
+      this.run.bossTurnsTaken,
+      mult,
+      boardHeat
+    ).swap;
 
     if (!chosenSwap) {
       // 极少见兜底：若仍无合法交换，换回玩家
