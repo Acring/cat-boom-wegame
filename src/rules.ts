@@ -98,12 +98,14 @@ export interface RoundEvent {
   cleared: number[];
   moves: MoveRecord[];
   spawn: SpawnRecord[];
+  mergeDamage: number;
   baseDamage: number;
   bonus: number;
   trueDamage: number;
   shieldBlocked: number;
   damage: number;
   edgeHoles: number[];
+  afterMerge: Board;
   afterClear: Board;
   hp: [number, number];
   shield: [number, number];
@@ -549,12 +551,14 @@ export function roundStep(
     cleared: [],
     moves: [],
     spawn: [],
+    mergeDamage: 0,
     baseDamage: 0,
     bonus: Math.min(COMBO_STEP * comboMul * (number - 1), MAX_COMBO_BONUS * comboMul),
     trueDamage: 0,
     shieldBlocked: 0,
     damage: 0,
     edgeHoles: [],
+    afterMerge: [],
     afterClear: [],
     hp: [state.hp[0], state.hp[1]],
     shield: [curShield[0], curShield[1]],
@@ -704,15 +708,34 @@ export function roundStep(
     }
   }
 
-  // 逐波结算：Wave 0（宽光束/炫彩6向）→ Wave 1+（被波及的无关大猫炸周围1圈 / 炫彩猫炸6向宽光束）
+  // 1. 先执行独立纯合成：消耗非中心成员格计入合成伤害，并将合成中心立即升级为新大猫/炫彩猫
+  for (const cell of owners.keys()) {
+    state.board[cell] = null;
+    const dmg = catDamage(original[cell]) * mergeMul;
+    event.mergeDamage += dmg;
+    event.baseDamage += dmg;
+    event.cleared.push(cell);
+  }
+  for (const center of event.centers) {
+    const orig = original[center.cell]!;
+    state.board[center.cell] = { id: orig.id, color: orig.color, level: center.resultLevel };
+  }
+  const afterMerge = cloneBoard(state.board);
+  event.afterMerge = afterMerge;
+
+  // 2. 基于合成后盘面逐波结算：Wave 0（宽光束/炫彩6向）→ Wave 1+（被波及的大猫/刚合出大猫炸周围1圈，炫彩猫炸6向宽光束）
+  const blastCleared = new Set<number>();
   if (wave0Affected.size > 0) {
     const wave0Cells: number[] = [];
     let wave0Dmg = 0;
     for (const cell of wave0Affected) {
       if (!blast.has(cell)) {
         blast.add(cell);
-        wave0Cells.push(cell);
-        wave0Dmg += catDamage(original[cell]);
+        if (afterMerge[cell] !== null) {
+          blastCleared.add(cell);
+          wave0Cells.push(cell);
+          wave0Dmg += catDamage(afterMerge[cell]);
+        }
       }
     }
     event.waves.push({
@@ -729,7 +752,7 @@ export function roundStep(
     let waveIdx = 1;
     while (frontier.length > 0) {
       const nextSources = frontier
-        .filter((cell) => (original[cell]?.level ?? 1) >= 2 && !detonated.has(cell))
+        .filter((cell) => (afterMerge[cell]?.level ?? 1) >= 2 && !detonated.has(cell))
         .sort((a, b) => a - b);
       if (nextSources.length === 0) break;
 
@@ -739,7 +762,7 @@ export function roundStep(
       for (const src of nextSources) {
         detonated.add(src);
         waveAffected.add(src);
-        if (original[src]?.level === 3) {
+        if (afterMerge[src]?.level === 3) {
           waveHasRainbow = true;
           for (const [dq, dr] of HEX_DIRS) {
             const beam = castWideBeam(src, dq, dr, MAX_RADIUS);
@@ -761,8 +784,11 @@ export function roundStep(
       for (const cell of waveAffected) {
         if (!blast.has(cell)) {
           blast.add(cell);
-          newCells.push(cell);
-          waveDmg += catDamage(original[cell]);
+          if (afterMerge[cell] !== null) {
+            blastCleared.add(cell);
+            newCells.push(cell);
+            waveDmg += catDamage(afterMerge[cell]);
+          }
         }
       }
 
@@ -781,30 +807,20 @@ export function roundStep(
     }
   }
 
-  // 爆发覆盖独立纯合成时，爆发优先（包括覆盖中心）
+  // 被爆发波及的纯合成空位与中心格统一转为爆发空位（不收缩、原地补猫）
   for (const cell of blast) {
     owners.delete(cell);
     anchors.delete(cell);
   }
 
-  for (const cell of owners.keys()) {
+  for (const cell of blastCleared) {
     state.board[cell] = null;
-    event.baseDamage += catDamage(original[cell]) * mergeMul;
-    event.cleared.push(cell);
-  }
-
-  for (const cell of blast) {
-    state.board[cell] = null;
-    event.baseDamage += catDamage(original[cell]);
+    event.baseDamage += catDamage(afterMerge[cell]);
     event.cleared.push(cell);
   }
 
   for (const center of event.centers) {
     center.survives = anchors.has(center.cell);
-    if (center.survives) {
-      const orig = original[center.cell]!;
-      state.board[center.cell] = { id: orig.id, color: orig.color, level: center.resultLevel };
-    }
   }
 
   event.bonus += Math.max(0, event.waves.length - 1) * chainBonus;

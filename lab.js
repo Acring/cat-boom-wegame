@@ -692,12 +692,14 @@
       cleared: [],
       moves: [],
       spawn: [],
+      mergeDamage: 0,
       baseDamage: 0,
       bonus: Math.min(COMBO_STEP * comboMul * (number - 1), MAX_COMBO_BONUS * comboMul),
       trueDamage: 0,
       shieldBlocked: 0,
       damage: 0,
       edgeHoles: [],
+      afterMerge: [],
       afterClear: [],
       hp: [state.hp[0], state.hp[1]],
       shield: [curShield[0], curShield[1]],
@@ -844,14 +846,31 @@
         }
       }
     }
+    for (const cell of owners.keys()) {
+      state.board[cell] = null;
+      const dmg = catDamage(original[cell]) * mergeMul;
+      event.mergeDamage += dmg;
+      event.baseDamage += dmg;
+      event.cleared.push(cell);
+    }
+    for (const center of event.centers) {
+      const orig = original[center.cell];
+      state.board[center.cell] = { id: orig.id, color: orig.color, level: center.resultLevel };
+    }
+    const afterMerge = cloneBoard(state.board);
+    event.afterMerge = afterMerge;
+    const blastCleared = /* @__PURE__ */ new Set();
     if (wave0Affected.size > 0) {
       const wave0Cells = [];
       let wave0Dmg = 0;
       for (const cell of wave0Affected) {
         if (!blast.has(cell)) {
           blast.add(cell);
-          wave0Cells.push(cell);
-          wave0Dmg += catDamage(original[cell]);
+          if (afterMerge[cell] !== null) {
+            blastCleared.add(cell);
+            wave0Cells.push(cell);
+            wave0Dmg += catDamage(afterMerge[cell]);
+          }
         }
       }
       event.waves.push({
@@ -868,7 +887,7 @@
       while (frontier.length > 0) {
         const nextSources = frontier.filter((cell) => {
           var _a2, _b2;
-          return ((_b2 = (_a2 = original[cell]) == null ? void 0 : _a2.level) != null ? _b2 : 1) >= 2 && !detonated.has(cell);
+          return ((_b2 = (_a2 = afterMerge[cell]) == null ? void 0 : _a2.level) != null ? _b2 : 1) >= 2 && !detonated.has(cell);
         }).sort((a, b) => a - b);
         if (nextSources.length === 0) break;
         const waveAffected = /* @__PURE__ */ new Set();
@@ -877,7 +896,7 @@
         for (const src of nextSources) {
           detonated.add(src);
           waveAffected.add(src);
-          if (((_h = original[src]) == null ? void 0 : _h.level) === 3) {
+          if (((_h = afterMerge[src]) == null ? void 0 : _h.level) === 3) {
             waveHasRainbow = true;
             for (const [dq, dr] of HEX_DIRS) {
               const beam = castWideBeam(src, dq, dr, MAX_RADIUS);
@@ -898,8 +917,11 @@
         for (const cell of waveAffected) {
           if (!blast.has(cell)) {
             blast.add(cell);
-            newCells.push(cell);
-            waveDmg += catDamage(original[cell]);
+            if (afterMerge[cell] !== null) {
+              blastCleared.add(cell);
+              newCells.push(cell);
+              waveDmg += catDamage(afterMerge[cell]);
+            }
           }
         }
         event.waves.push({
@@ -919,22 +941,13 @@
       owners.delete(cell);
       anchors.delete(cell);
     }
-    for (const cell of owners.keys()) {
+    for (const cell of blastCleared) {
       state.board[cell] = null;
-      event.baseDamage += catDamage(original[cell]) * mergeMul;
-      event.cleared.push(cell);
-    }
-    for (const cell of blast) {
-      state.board[cell] = null;
-      event.baseDamage += catDamage(original[cell]);
+      event.baseDamage += catDamage(afterMerge[cell]);
       event.cleared.push(cell);
     }
     for (const center of event.centers) {
       center.survives = anchors.has(center.cell);
-      if (center.survives) {
-        const orig = original[center.cell];
-        state.board[center.cell] = { id: orig.id, color: orig.color, level: center.resultLevel };
-      }
     }
     event.bonus += Math.max(0, event.waves.length - 1) * chainBonus;
     const dmgScale = (_i = modifiers == null ? void 0 : modifiers.damageMultiplier) != null ? _i : 1;
@@ -1151,7 +1164,7 @@
     "\u53CC 2 \u661F\u5F15\u7206",
     "\u70AB\u5F69+2 \u661F\u5171\u7206",
     "\u6CE2\u53CA\u70AB\u5F69\u4E8C\u6B21\u6838\u7206",
-    "\u7206\u53D1\u8986\u76D6\u7EAF\u5408\u6210"
+    "\u5408\u6210\u5927\u732B\u906D\u5F15\u7206"
   ];
   var FIXTURE_GROUPS = [
     { title: "\u5408\u6210\u7C7B", ids: [0, 9, 10, 6, 12] },
@@ -1333,7 +1346,7 @@
         if (id === 15 && !(preview.event.waves.length >= 2 && preview.event.waves[0].kind === "beam" && preview.event.waves[1].kind === "rainbow")) {
           continue;
         }
-        if (id === 16 && !(preview.event.centers.length === 1 && !preview.event.centers[0].survives)) {
+        if (id === 16 && !(preview.event.centers.length === 1 && !preview.event.centers[0].survives && preview.event.waves.length >= 2 && preview.event.waves[0].kind === "beam" && preview.event.waves[1].kind === "ring" && preview.event.waves[1].sources.includes(preview.event.centers[0].cell))) {
           continue;
         }
         if (id === 5) {
@@ -1766,7 +1779,7 @@
       const count = Math.min(cells.length * 3, 36);
       for (let k = 0; k < count; k++) {
         const cell = cells[k % cells.length];
-        const orig = event.before[cell];
+        const orig = event.afterMerge[cell];
         if (!orig) continue;
         const p = this.cellPoint(cell);
         const ang = Math.random() * Math.PI * 2;
@@ -1839,6 +1852,7 @@
       });
     }
     async playSwap(a, b) {
+      var _a, _b;
       if (this.busy) return;
       if (!validSwap(this.state, a, b)) return;
       this.busy = true;
@@ -1870,10 +1884,12 @@
         });
         await this.pauseIfSubstep(`\u7B2C ${event.number} \u8F6E \xB7 \u5339\u914D\u4EAE\u8D77`);
         const mergeItems = [];
+        const mergedMemberCells = [];
         for (const center of event.centers) {
           const cp = this.cellPoint(center.cell);
           for (const cell of center.members) {
             if (cell === center.cell) continue;
+            mergedMemberCells.push(cell);
             const cat = event.before[cell];
             if (!cat) continue;
             const vis = this.visuals.get(cat.id);
@@ -1881,7 +1897,8 @@
           }
         }
         if (mergeItems.length > 0) {
-          this.setStatus(`\u7B2C ${event.number} \u8F6E \xB7 \u7EAF\u5C0F\u732B\u5411\u4E2D\u5FC3\u5408\u6210\u5927\u732B`);
+          this.setStatus(`\u7B2C ${event.number} \u8F6E \xB7 [\u5148\u5408\u6210] \u6C47\u805A\u5347\u7EA7\u65B0\u5927\u732B\uFF08\u5408\u6210\u4F24 ${event.mergeDamage}\uFF09`);
+          this.appendLog(`  \u21B3 \u5148\u5408\u6210\uFF1A\u6D88\u8017 ${mergedMemberCells.length} \u683C\uFF0C\u751F\u6210 ${event.centers.length} \u53EA\u9AD8\u661F\u732B\uFF08\u4F24 ${event.mergeDamage}\uFF09`);
           await this.runTween(0.24, "cubicInOut", (t) => {
             for (const m of mergeItems) {
               m.vis.x = m.sx + (m.tx - m.sx) * t;
@@ -1889,8 +1906,50 @@
               m.vis.scale = 1 - 0.75 * t;
             }
           });
+          for (const cell of mergedMemberCells) {
+            const cat = event.before[cell];
+            if (cat) this.visuals.delete(cat.id);
+          }
+          const mergedBigs = [];
+          for (const center of event.centers) {
+            const upgraded = event.afterMerge[center.cell];
+            if (!upgraded) continue;
+            const cp = this.cellPoint(center.cell);
+            const existing = this.visuals.get(upgraded.id);
+            if (existing) {
+              existing.color = upgraded.color;
+              existing.level = upgraded.level;
+              existing.x = cp.x;
+              existing.y = cp.y;
+              existing.scale = 0.35;
+              existing.alpha = 1;
+              mergedBigs.push(existing);
+            } else {
+              const vis = {
+                id: upgraded.id,
+                color: upgraded.color,
+                level: upgraded.level,
+                x: cp.x,
+                y: cp.y,
+                scale: 0.35,
+                alpha: 1,
+                flash: 0
+              };
+              this.visuals.set(vis.id, vis);
+              mergedBigs.push(vis);
+            }
+          }
+          if (mergedBigs.length > 0) {
+            await this.runTween(0.24, "backOut", (t) => {
+              for (const v of mergedBigs) v.scale = 0.35 + 0.65 * t;
+            });
+          }
+          if (event.waves.length > 0) {
+            await this.pauseIfSubstep(`\u7B2C ${event.number} \u8F6E \xB7 \u7EAF\u5408\u6210\u5B8C\u6210\uFF08\u5373\u5C06\u5F15\u7206\uFF09`);
+          }
         }
-        for (const wave of event.waves) {
+        for (let w = 0; w < event.waves.length; w++) {
+          const wave = event.waves[w];
           this.activeWaveIndex = wave.wave;
           this.activeBeamColor = WAVE_COLORS[Math.min(wave.wave, WAVE_COLORS.length - 1)];
           this.activeBeamCells = new Set(wave.affected);
@@ -1898,7 +1957,7 @@
           this.setStatus(`\u7B2C ${event.number} \u8F6E \xB7 ${waveTitle}`);
           this.appendLog(`  \u21B3 ${waveTitle}`);
           if (wave.wave > 0) {
-            const srcVisuals = wave.sources.map((c) => event.before[c]).filter((c) => Boolean(c)).map((c) => this.visuals.get(c.id)).filter((v) => Boolean(v));
+            const srcVisuals = wave.sources.map((c) => event.afterMerge[c]).filter((c) => Boolean(c)).map((c) => this.visuals.get(c.id)).filter((v) => Boolean(v));
             if (srcVisuals.length > 0) {
               await this.runTween(0.16, "backOut", (t) => {
                 for (const v of srcVisuals) {
@@ -1908,14 +1967,20 @@
               });
             }
           }
-          const hitVisuals = wave.cells.map((c) => event.before[c]).filter((c) => Boolean(c)).map((c) => this.visuals.get(c.id)).filter((v) => Boolean(v));
+          const hitVisuals = wave.cells.map((c) => event.afterMerge[c]).filter((c) => Boolean(c)).map((c) => this.visuals.get(c.id)).filter((v) => Boolean(v));
           for (const v of hitVisuals) v.flash = 1;
           this.spawnWaveRings(wave);
           await this.waitSec(0.1);
           this.spawnParticles(event, wave.cells);
           void this.playShake(1 + Math.min(wave.wave, 3) * 0.4);
+          const nextWaveSources = new Set((_b = (_a = event.waves[w + 1]) == null ? void 0 : _a.sources) != null ? _b : []);
           for (const cell of wave.cells) {
-            const orig = event.before[cell];
+            if (nextWaveSources.has(cell)) continue;
+            const orig = event.afterMerge[cell];
+            if (orig) this.visuals.delete(orig.id);
+          }
+          for (const src of wave.sources) {
+            const orig = event.afterMerge[src];
             if (orig) this.visuals.delete(orig.id);
           }
           await this.waitSec(0.28);
@@ -1927,21 +1992,6 @@
         this.syncVisuals(event.afterClear);
         totalDmg += event.damage;
         this.appendLog(`  \u2713 \u672C\u8F6E\u603B\u4F24\u5BB3\uFF1A\u57FA\u7840 ${event.baseDamage} + \u8FDE\u51FB ${event.bonus} = ${event.damage}`);
-        const newBigs = [];
-        for (const center of event.centers) {
-          if (!center.survives) continue;
-          const cat = event.afterClear[center.cell];
-          const vis = cat ? this.visuals.get(cat.id) : void 0;
-          if (vis) {
-            vis.scale = 0.35;
-            newBigs.push(vis);
-          }
-        }
-        if (newBigs.length > 0) {
-          await this.runTween(0.26, "backOut", (t) => {
-            for (const v of newBigs) v.scale = 0.35 + 0.65 * t;
-          });
-        }
         if (event.moves.length > 0) {
           this.setStatus(`\u7B2C ${event.number} \u8F6E \xB7 [\u9636\u6BB54] \u5B9A\u5411\u6536\u7F29\uFF08${event.moves.length} \u6B21\u4F4D\u79FB\uFF09`);
           this.appendLog(`  \u21B3 \u5B9A\u5411\u6536\u7F29\uFF1A${event.moves.length} \u53EA\u732B\u538B\u7D27`);

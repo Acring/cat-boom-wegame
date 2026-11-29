@@ -136,6 +136,35 @@ function runRoguelikeTests() {
   const bossMods = buildBossModifiers(runShield);
   check(bossMods.damageMultiplier === 0.7, 'calm_defuse must set boss damageMultiplier to 0.7');
 
+  // 4d. 同轮先合成再引爆时，合成流祝福（肉垫护盾/以小博大/双倍猫粮）与爆破流祝福（连环雷管/余震猫爪）同步生效
+  const fMergeBlast = loadFixture(16);
+  const [mba, mbb] = fMergeBlast.suggested!;
+  const mbBase = previewSwap(fMergeBlast, mba, mbb).event!;
+  const mbDouble = previewSwap(fMergeBlast, mba, mbb, buildPlayerModifiers(['double_kibble'])).event!;
+  const mbChain = previewSwap(fMergeBlast, mba, mbb, buildPlayerModifiers(['chain_detonator'])).event!;
+  const mbAftershock = previewSwap(fMergeBlast, mba, mbb, buildPlayerModifiers(['aftershock_paw'])).event!;
+  check(mbBase.waves.length >= 2 && mbBase.centers.length === 1 && !mbBase.centers[0].survives, 'Fixture 16 must merge and chain-detonate in same round');
+  check(
+    mbDouble.damage === mbBase.damage + mbBase.mergeDamage,
+    'double_kibble must double merge damage even when the merged big cat is detonated in the same round'
+  );
+  check(
+    mbChain.damage === mbBase.damage + (mbBase.waves.length - 1) * 5,
+    'chain_detonator must trigger on Wave 1+ caused by newly merged big cat'
+  );
+  check(
+    mbAftershock.trueDamage === mbBase.waves.length * 3,
+    'aftershock_paw must count waves triggered by newly merged big cat'
+  );
+  const runMergeBlast = createRoguelikeRun(160);
+  runMergeBlast.relics = ['paw_shield', 'calm_defuse'];
+  const mbRes = resolveSwap(fMergeBlast, mba, mbb, buildPlayerModifiers(runMergeBlast.relics));
+  const mbPost = applyPlayerPostTurnRelics(mbRes.state, runMergeBlast, mbRes.events);
+  check(
+    mbPost.shieldGained >= 6 && mbPost.calmDefuseArmed,
+    'paw_shield and calm_defuse must still trigger when merged big cat is detonated in the same round'
+  );
+
   // 5. 收缩流三大祝福验证
   // 5a. 引力漩涡（收缩每移动 1 只猫 +1 伤）
   const fCombo = loadFixture(4); // 收缩连锁

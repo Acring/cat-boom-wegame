@@ -27,7 +27,7 @@ export const FIXTURE_NAMES: readonly string[] = [
   '双 2 星引爆',
   '炫彩+2 星共爆',
   '波及炫彩二次核爆',
-  '爆发覆盖纯合成',
+  '合成大猫遭引爆',
 ];
 
 export interface FixtureGroup {
@@ -136,7 +136,7 @@ export function loadFixture(id: number): GameState {
 
     if (id === 16) {
       // 交换 swapFrom=(4,1) 与 center=(3,2)：
-      // (3,2) 侧形成橘色 2+1+1 宽光束向下爆发；(4,1) 侧形成绿色 1+1+1 纯合成，且合成中心 (4,1) 被宽光束覆盖！
+      // (4,1) 侧先完成绿色 1+1+1 纯合成升格为 2 级大猫；(3,2) 侧橘色 2+1+1 宽光束向下爆发覆盖 (4,1)，触发 Wave 1 二次引爆！
       target[swapFrom]!.color = 2;
       target[swapFrom]!.level = 1;
       const topG = index(pq + 1, pr - 2);
@@ -264,7 +264,17 @@ export function loadFixture(id: number): GameState {
       ) {
         continue;
       }
-      if (id === 16 && !(preview.event.centers.length === 1 && !preview.event.centers[0].survives)) {
+      if (
+        id === 16 &&
+        !(
+          preview.event.centers.length === 1 &&
+          !preview.event.centers[0].survives &&
+          preview.event.waves.length >= 2 &&
+          preview.event.waves[0].kind === 'beam' &&
+          preview.event.waves[1].kind === 'ring' &&
+          preview.event.waves[1].sources.includes(preview.event.centers[0].cell)
+        )
+      ) {
         continue;
       }
 

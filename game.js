@@ -1012,12 +1012,14 @@
       cleared: [],
       moves: [],
       spawn: [],
+      mergeDamage: 0,
       baseDamage: 0,
       bonus: Math.min(COMBO_STEP * comboMul * (number - 1), MAX_COMBO_BONUS * comboMul),
       trueDamage: 0,
       shieldBlocked: 0,
       damage: 0,
       edgeHoles: [],
+      afterMerge: [],
       afterClear: [],
       hp: [state.hp[0], state.hp[1]],
       shield: [curShield[0], curShield[1]],
@@ -1164,14 +1166,31 @@
         }
       }
     }
+    for (const cell of owners.keys()) {
+      state.board[cell] = null;
+      const dmg = catDamage(original[cell]) * mergeMul;
+      event.mergeDamage += dmg;
+      event.baseDamage += dmg;
+      event.cleared.push(cell);
+    }
+    for (const center of event.centers) {
+      const orig = original[center.cell];
+      state.board[center.cell] = { id: orig.id, color: orig.color, level: center.resultLevel };
+    }
+    const afterMerge = cloneBoard(state.board);
+    event.afterMerge = afterMerge;
+    const blastCleared = /* @__PURE__ */ new Set();
     if (wave0Affected.size > 0) {
       const wave0Cells = [];
       let wave0Dmg = 0;
       for (const cell of wave0Affected) {
         if (!blast.has(cell)) {
           blast.add(cell);
-          wave0Cells.push(cell);
-          wave0Dmg += catDamage(original[cell]);
+          if (afterMerge[cell] !== null) {
+            blastCleared.add(cell);
+            wave0Cells.push(cell);
+            wave0Dmg += catDamage(afterMerge[cell]);
+          }
         }
       }
       event.waves.push({
@@ -1188,7 +1207,7 @@
       while (frontier.length > 0) {
         const nextSources = frontier.filter((cell) => {
           var _a2, _b2;
-          return ((_b2 = (_a2 = original[cell]) == null ? void 0 : _a2.level) != null ? _b2 : 1) >= 2 && !detonated.has(cell);
+          return ((_b2 = (_a2 = afterMerge[cell]) == null ? void 0 : _a2.level) != null ? _b2 : 1) >= 2 && !detonated.has(cell);
         }).sort((a, b) => a - b);
         if (nextSources.length === 0) break;
         const waveAffected = /* @__PURE__ */ new Set();
@@ -1197,7 +1216,7 @@
         for (const src of nextSources) {
           detonated.add(src);
           waveAffected.add(src);
-          if (((_h = original[src]) == null ? void 0 : _h.level) === 3) {
+          if (((_h = afterMerge[src]) == null ? void 0 : _h.level) === 3) {
             waveHasRainbow = true;
             for (const [dq, dr] of HEX_DIRS) {
               const beam = castWideBeam(src, dq, dr, MAX_RADIUS);
@@ -1218,8 +1237,11 @@
         for (const cell of waveAffected) {
           if (!blast.has(cell)) {
             blast.add(cell);
-            newCells.push(cell);
-            waveDmg += catDamage(original[cell]);
+            if (afterMerge[cell] !== null) {
+              blastCleared.add(cell);
+              newCells.push(cell);
+              waveDmg += catDamage(afterMerge[cell]);
+            }
           }
         }
         event.waves.push({
@@ -1239,22 +1261,13 @@
       owners.delete(cell);
       anchors.delete(cell);
     }
-    for (const cell of owners.keys()) {
+    for (const cell of blastCleared) {
       state.board[cell] = null;
-      event.baseDamage += catDamage(original[cell]) * mergeMul;
-      event.cleared.push(cell);
-    }
-    for (const cell of blast) {
-      state.board[cell] = null;
-      event.baseDamage += catDamage(original[cell]);
+      event.baseDamage += catDamage(afterMerge[cell]);
       event.cleared.push(cell);
     }
     for (const center of event.centers) {
       center.survives = anchors.has(center.cell);
-      if (center.survives) {
-        const orig = original[center.cell];
-        state.board[center.cell] = { id: orig.id, color: orig.color, level: center.resultLevel };
-      }
     }
     event.bonus += Math.max(0, event.waves.length - 1) * chainBonus;
     const dmgScale = (_i = modifiers == null ? void 0 : modifiers.damageMultiplier) != null ? _i : 1;
@@ -1471,7 +1484,7 @@
     "\u53CC 2 \u661F\u5F15\u7206",
     "\u70AB\u5F69+2 \u661F\u5171\u7206",
     "\u6CE2\u53CA\u70AB\u5F69\u4E8C\u6B21\u6838\u7206",
-    "\u7206\u53D1\u8986\u76D6\u7EAF\u5408\u6210"
+    "\u5408\u6210\u5927\u732B\u906D\u5F15\u7206"
   ];
   function loadFixture(id) {
     var _a, _b;
@@ -1648,7 +1661,7 @@
         if (id === 15 && !(preview.event.waves.length >= 2 && preview.event.waves[0].kind === "beam" && preview.event.waves[1].kind === "rainbow")) {
           continue;
         }
-        if (id === 16 && !(preview.event.centers.length === 1 && !preview.event.centers[0].survives)) {
+        if (id === 16 && !(preview.event.centers.length === 1 && !preview.event.centers[0].survives && preview.event.waves.length >= 2 && preview.event.waves[0].kind === "beam" && preview.event.waves[1].kind === "ring" && preview.event.waves[1].sources.includes(preview.event.centers[0].cell))) {
           continue;
         }
         if (id === 5) {
@@ -2193,7 +2206,6 @@
     const notes = [];
     for (const ev of events) {
       for (const center of ev.centers) {
-        if (!center.survives) continue;
         mergedAny = true;
         if (has("paw_shield")) {
           shieldGained += center.resultLevel === 3 ? 15 : 6;
@@ -2982,7 +2994,7 @@
       const count = Math.min(cells.length, 10);
       for (let k = 0; k < count; k++) {
         const cell = cells[k % cells.length];
-        const orig = event.before[cell];
+        const orig = event.afterMerge[cell];
         if (!orig) continue;
         const p = this.cellPoint(cell);
         const angle = Math.random() * Math.PI * 2;
@@ -3049,14 +3061,14 @@
       this.inFlightShield = [0, 0];
     }
     /** 从被炸/被合成的格子取出伤害猫起点（数量不足时复用格子，营造密集弹幕感） */
-    flyerStarts(event, cells, min, max, at) {
-      const valid = cells.filter((c) => event.before[c]);
+    flyerStarts(board, cells, min, max, at) {
+      const valid = cells.filter((c) => board[c]);
       if (valid.length === 0) return [];
       const n = Math.max(min, Math.min(max, valid.length));
       const starts = [];
       for (let k = 0; k < n; k++) {
         const cell = valid[k % valid.length];
-        const cat = event.before[cell];
+        const cat = board[cell];
         const p = this.cellPoint(at ? at(cell) : cell);
         const jitter = k >= valid.length ? 26 : 0;
         starts.push({
@@ -3300,6 +3312,7 @@
       return a === pair[0] && b === pair[1] || a === pair[1] && b === pair[0];
     }
     async submitSwap(a, b, isBossAction = false) {
+      var _a, _b;
       if (this.busy && !isBossAction) return;
       if (!validSwap(this.state, a, b)) {
         this.sound.playInvalid();
@@ -3399,12 +3412,17 @@
         let hpLeft = Math.max(0, this.state.hp[defender] - event.hp[defender]);
         let shieldLeft = this.state.shield ? Math.max(0, this.state.shield[defender] - event.shield[defender]) : 0;
         const popupColor = event.trueDamage > 0 ? "#9333ea" : "#e54d42";
-        let weightLeft = event.waves.reduce((s, wv) => s + Math.max(0, wv.damage), 0);
+        const mergeWeight = event.waves.length > 0 ? Math.max(0, event.mergeDamage) : 0;
+        let weightLeft = mergeWeight + event.waves.reduce((s, wv) => s + Math.max(0, wv.damage), 0);
         const mergeItems = [];
+        const memberCells = [];
+        const centerOf = /* @__PURE__ */ new Map();
         for (const center of event.centers) {
           const cp = this.cellPoint(center.cell);
           for (const cell of center.members) {
             if (cell === center.cell) continue;
+            memberCells.push(cell);
+            centerOf.set(cell, center.cell);
             const cat = event.before[cell];
             if (!cat) continue;
             const vis = this.visuals.get(cat.id);
@@ -3412,6 +3430,7 @@
             mergeItems.push({ vis, sx: vis.x, sy: vis.y, tx: cp.x, ty: cp.y });
           }
         }
+        let mergeShownDamage = 0;
         if (mergeItems.length > 0) {
           this.activeEventPhase = "merge";
           const hasRainbowCenter = event.centers.some((c) => c.resultLevel === 3);
@@ -3423,7 +3442,83 @@
               m.vis.scale = 1 - 0.8 * t;
             }
           });
-          if (event.waves.length > 0) await this.waitSec(0.15);
+          for (const cell of memberCells) {
+            const cat = event.before[cell];
+            if (cat) this.visuals.delete(cat.id);
+          }
+          const mergedBigs = [];
+          for (const center of event.centers) {
+            const upgraded = event.afterMerge[center.cell];
+            if (!upgraded) continue;
+            const cp = this.cellPoint(center.cell);
+            const existing = this.visuals.get(upgraded.id);
+            if (existing) {
+              existing.color = upgraded.color;
+              existing.level = upgraded.level;
+              existing.x = cp.x;
+              existing.y = cp.y;
+              existing.scale = 0.4;
+              existing.alpha = 1;
+              mergedBigs.push(existing);
+            } else {
+              const vis = {
+                id: upgraded.id,
+                color: upgraded.color,
+                level: upgraded.level,
+                x: cp.x,
+                y: cp.y,
+                scale: 0.4,
+                alpha: 1
+              };
+              this.visuals.set(vis.id, vis);
+              mergedBigs.push(vis);
+            }
+          }
+          if (mergedBigs.length > 0) {
+            await this.runTween(event.waves.length > 0 ? 0.28 : 0.4, "backOut", (t) => {
+              for (const v of mergedBigs) v.scale = 0.4 + 0.6 * t;
+            });
+          }
+          this.platform.vibrate("light");
+          if (event.waves.length > 0) {
+            const frac = weightLeft > 0 ? mergeWeight / weightLeft : 0;
+            const hpShare = Math.round(hpLeft * frac);
+            const shieldShare = Math.round(shieldLeft * frac);
+            hpLeft -= hpShare;
+            shieldLeft -= shieldShare;
+            weightLeft -= mergeWeight;
+            this.launchDamageFlyers(
+              this.flyerStarts(event.before, memberCells, 5, 16, (c) => {
+                var _a2;
+                return (_a2 = centerOf.get(c)) != null ? _a2 : c;
+              }),
+              defender,
+              hpShare,
+              shieldShare,
+              "#ffb347",
+              popupColor
+            );
+            if (event.mergeDamage > 0) {
+              mergeShownDamage = event.mergeDamage;
+              const mergeTag = hasRainbowCenter ? "\u5148\u5408\u70AB\u5F69\u732B" : "\u5148\u5408\u5927\u732B";
+              this.pushComboLog(event.mergeDamage, mergeTag, "#d97706");
+            }
+            await this.waitSec(0.18);
+          } else {
+            this.launchDamageFlyers(
+              this.flyerStarts(event.before, memberCells, 6, 20, (c) => {
+                var _a2;
+                return (_a2 = centerOf.get(c)) != null ? _a2 : c;
+              }),
+              defender,
+              hpLeft,
+              shieldLeft,
+              "#ffb347",
+              popupColor
+            );
+            hpLeft = 0;
+            shieldLeft = 0;
+          }
         }
         let waveShownDamage = 0;
         if (event.waves.length > 0) {
@@ -3431,7 +3526,7 @@
           for (let w = 0; w < event.waves.length; w++) {
             const wave = event.waves[w];
             this.activeWaveIndex = w;
-            const pulseTargets = wave.sources.map((c) => event.before[c]).filter((c) => Boolean(c)).map((c) => this.visuals.get(c.id)).filter((v) => Boolean(v));
+            const pulseTargets = wave.sources.map((c) => event.afterMerge[c]).filter((c) => Boolean(c)).map((c) => this.visuals.get(c.id)).filter((v) => Boolean(v));
             if (wave.wave > 0) {
               this.setStatus(`${actorLabel} \xB7 ${wave.wave + 1} \u8FDE\u73AF\u5F15\u7206\uFF01`);
               this.showBanner(`${wave.wave + 1} \u8FDE\u7206\uFF01`, 0.65, "blast");
@@ -3439,7 +3534,7 @@
             const chargeDur = wave.wave === 0 ? 0.5 : 0.55;
             const chargeScale = wave.wave === 0 ? 0.24 : 0.38;
             const sourceSet = new Set(wave.sources);
-            const shakers = wave.cells.filter((c) => !sourceSet.has(c)).map((c) => event.before[c]).filter((c) => Boolean(c)).map((c) => this.visuals.get(c.id)).filter((v) => Boolean(v)).map((v) => ({ v, bx: v.x, by: v.y }));
+            const shakers = wave.cells.filter((c) => !sourceSet.has(c)).map((c) => event.afterMerge[c]).filter((c) => Boolean(c)).map((c) => this.visuals.get(c.id)).filter((v) => Boolean(v)).map((v) => ({ v, bx: v.x, by: v.y }));
             await this.runTween(chargeDur, "backOut", (t) => {
               for (const v of pulseTargets) v.scale = 1 + chargeScale * t;
               const amp = 3.2 * Math.min(1, t);
@@ -3468,44 +3563,26 @@
             shieldLeft -= shieldShare;
             weightLeft -= wWeight;
             this.launchDamageFlyers(
-              this.flyerStarts(event, wave.cells, 8, 28),
+              this.flyerStarts(event.afterMerge, wave.cells, 8, 28),
               defender,
               hpShare,
               shieldShare,
               waveCol,
               popupColor
             );
+            const nextWaveSources = new Set((_b = (_a = event.waves[w + 1]) == null ? void 0 : _a.sources) != null ? _b : []);
             for (const cell of wave.cells) {
-              const orig = event.before[cell];
+              if (nextWaveSources.has(cell)) continue;
+              const orig = event.afterMerge[cell];
+              if (orig) this.visuals.delete(orig.id);
+            }
+            for (const src of wave.sources) {
+              const orig = event.afterMerge[src];
               if (orig) this.visuals.delete(orig.id);
             }
             await this.waitSec(wave.wave === 0 ? 0.6 : 0.65);
           }
           this.activeWaveIndex = -1;
-        } else {
-          this.platform.vibrate("light");
-          const memberCells = [];
-          const centerOf = /* @__PURE__ */ new Map();
-          for (const center of event.centers) {
-            for (const cell of center.members) {
-              if (cell === center.cell) continue;
-              memberCells.push(cell);
-              centerOf.set(cell, center.cell);
-            }
-          }
-          this.launchDamageFlyers(
-            this.flyerStarts(event, memberCells, 6, 20, (c) => {
-              var _a;
-              return (_a = centerOf.get(c)) != null ? _a : c;
-            }),
-            defender,
-            hpLeft,
-            shieldLeft,
-            "#ffb347",
-            popupColor
-          );
-          hpLeft = 0;
-          shieldLeft = 0;
         }
         this.comboTracker.trueDamage += event.trueDamage;
         this.comboTracker.shieldBlocked += event.shieldBlocked;
@@ -3515,7 +3592,7 @@
           const comboTag = event.bonus > 0 ? ` \xB7 \u8FDE\u9501+${event.bonus}` : "";
           this.pushComboLog(event.damage, `${mergeTag}${comboTag}`, "#d97706");
         } else {
-          const delta = event.damage - waveShownDamage;
+          const delta = event.damage - (mergeShownDamage + waveShownDamage);
           if (delta > 0) {
             const extraTag = event.trueDamage > 0 ? `\u771F\u4F24 +${event.trueDamage}` : event.bonus > 0 ? "\u8FDE\u9501\u52A0\u4F24" : "\u795D\u798F\u589E\u4F24";
             this.pushComboLog(
@@ -3532,22 +3609,6 @@
         this.state.hp = [event.hp[0], event.hp[1]];
         if (this.state.shield) {
           this.state.shield = [event.shield[0], event.shield[1]];
-        }
-        const newBigs = [];
-        for (const center of event.centers) {
-          if (!center.survives) continue;
-          const cat = event.afterClear[center.cell];
-          if (!cat) continue;
-          const vis = this.visuals.get(cat.id);
-          if (vis) {
-            vis.scale = 0.4;
-            newBigs.push(vis);
-          }
-        }
-        if (newBigs.length > 0) {
-          await this.runTween(0.4, "backOut", (t) => {
-            for (const v of newBigs) v.scale = 0.4 + 0.6 * t;
-          });
         }
         for (const move of event.moves) {
           const vis = this.visuals.get(move.id);

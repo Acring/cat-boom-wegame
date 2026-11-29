@@ -528,7 +528,7 @@ class CatBoomLab {
     const count = Math.min(cells.length * 3, 36);
     for (let k = 0; k < count; k++) {
       const cell = cells[k % cells.length];
-      const orig = event.before[cell];
+      const orig = event.afterMerge[cell];
       if (!orig) continue;
       const p = this.cellPoint(cell);
       const ang = Math.random() * Math.PI * 2;
@@ -646,12 +646,14 @@ class CatBoomLab {
       });
       await this.pauseIfSubstep(`第 ${event.number} 轮 · 匹配亮起`);
 
-      // 纯小猫合成汇聚
+      // 先执行纯合成汇聚并在中心立即升格为新大猫/炫彩猫
       const mergeItems: Array<{ vis: CatVisual; sx: number; sy: number; tx: number; ty: number }> = [];
+      const mergedMemberCells: number[] = [];
       for (const center of event.centers) {
         const cp = this.cellPoint(center.cell);
         for (const cell of center.members) {
           if (cell === center.cell) continue;
+          mergedMemberCells.push(cell);
           const cat = event.before[cell];
           if (!cat) continue;
           const vis = this.visuals.get(cat.id);
@@ -659,7 +661,8 @@ class CatBoomLab {
         }
       }
       if (mergeItems.length > 0) {
-        this.setStatus(`第 ${event.number} 轮 · 纯小猫向中心合成大猫`);
+        this.setStatus(`第 ${event.number} 轮 · [先合成] 汇聚升级新大猫（合成伤 ${event.mergeDamage}）`);
+        this.appendLog(`  ↳ 先合成：消耗 ${mergedMemberCells.length} 格，生成 ${event.centers.length} 只高星猫（伤 ${event.mergeDamage}）`);
         await this.runTween(0.24, 'cubicInOut', (t) => {
           for (const m of mergeItems) {
             m.vis.x = m.sx + (m.tx - m.sx) * t;
@@ -667,10 +670,52 @@ class CatBoomLab {
             m.vis.scale = 1 - 0.75 * t;
           }
         });
+        for (const cell of mergedMemberCells) {
+          const cat = event.before[cell];
+          if (cat) this.visuals.delete(cat.id);
+        }
+        const mergedBigs: CatVisual[] = [];
+        for (const center of event.centers) {
+          const upgraded = event.afterMerge[center.cell];
+          if (!upgraded) continue;
+          const cp = this.cellPoint(center.cell);
+          const existing = this.visuals.get(upgraded.id);
+          if (existing) {
+            existing.color = upgraded.color;
+            existing.level = upgraded.level;
+            existing.x = cp.x;
+            existing.y = cp.y;
+            existing.scale = 0.35;
+            existing.alpha = 1;
+            mergedBigs.push(existing);
+          } else {
+            const vis: CatVisual = {
+              id: upgraded.id,
+              color: upgraded.color,
+              level: upgraded.level,
+              x: cp.x,
+              y: cp.y,
+              scale: 0.35,
+              alpha: 1,
+              flash: 0,
+            };
+            this.visuals.set(vis.id, vis);
+            mergedBigs.push(vis);
+          }
+        }
+        if (mergedBigs.length > 0) {
+          await this.runTween(0.24, 'backOut', (t) => {
+            for (const v of mergedBigs) v.scale = 0.35 + 0.65 * t;
+          });
+        }
+        if (event.waves.length > 0) {
+          await this.pauseIfSubstep(`第 ${event.number} 轮 · 纯合成完成（即将引爆）`);
+        }
       }
 
       // 子阶段 2 & 3：逐波爆发（Wave 0 宽光束 → Wave 1+ 周围 1 圈连锁引爆）
-      for (const wave of event.waves) {
+      for (let w = 0; w < event.waves.length; w++) {
+        const wave = event.waves[w];
         this.activeWaveIndex = wave.wave;
         this.activeBeamColor = WAVE_COLORS[Math.min(wave.wave, WAVE_COLORS.length - 1)];
         this.activeBeamCells = new Set(wave.affected);
@@ -688,7 +733,7 @@ class CatBoomLab {
         if (wave.wave > 0) {
           // 二次引爆预警脉冲
           const srcVisuals = wave.sources
-            .map((c) => event.before[c])
+            .map((c) => event.afterMerge[c])
             .filter((c): c is CatData => Boolean(c))
             .map((c) => this.visuals.get(c.id))
             .filter((v): v is CatVisual => Boolean(v));
@@ -704,7 +749,7 @@ class CatBoomLab {
 
         // 受击格闪白顿帧
         const hitVisuals = wave.cells
-          .map((c) => event.before[c])
+          .map((c) => event.afterMerge[c])
           .filter((c): c is CatData => Boolean(c))
           .map((c) => this.visuals.get(c.id))
           .filter((v): v is CatVisual => Boolean(v));
@@ -715,8 +760,14 @@ class CatBoomLab {
         // 炸裂飞散 + 震屏
         this.spawnParticles(event, wave.cells);
         void this.playShake(1 + Math.min(wave.wave, 3) * 0.4);
+        const nextWaveSources = new Set(event.waves[w + 1]?.sources ?? []);
         for (const cell of wave.cells) {
-          const orig = event.before[cell];
+          if (nextWaveSources.has(cell)) continue;
+          const orig = event.afterMerge[cell];
+          if (orig) this.visuals.delete(orig.id);
+        }
+        for (const src of wave.sources) {
+          const orig = event.afterMerge[src];
           if (orig) this.visuals.delete(orig.id);
         }
         await this.waitSec(0.28);
@@ -729,23 +780,6 @@ class CatBoomLab {
       this.syncVisuals(event.afterClear);
       totalDmg += event.damage;
       this.appendLog(`  ✓ 本轮总伤害：基础 ${event.baseDamage} + 连击 ${event.bonus} = ${event.damage}`);
-
-      // 新大猫弹跳出现
-      const newBigs: CatVisual[] = [];
-      for (const center of event.centers) {
-        if (!center.survives) continue;
-        const cat = event.afterClear[center.cell];
-        const vis = cat ? this.visuals.get(cat.id) : undefined;
-        if (vis) {
-          vis.scale = 0.35;
-          newBigs.push(vis);
-        }
-      }
-      if (newBigs.length > 0) {
-        await this.runTween(0.26, 'backOut', (t) => {
-          for (const v of newBigs) v.scale = 0.35 + 0.65 * t;
-        });
-      }
 
       // 子阶段 4：收缩压紧
       if (event.moves.length > 0) {

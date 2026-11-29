@@ -988,7 +988,7 @@ export class CatBoomApp {
     const count = Math.min(cells.length, 10);
     for (let k = 0; k < count; k++) {
       const cell = cells[k % cells.length];
-      const orig = event.before[cell];
+      const orig = event.afterMerge[cell];
       if (!orig) continue;
       const p = this.cellPoint(cell);
       const angle = Math.random() * Math.PI * 2;
@@ -1063,19 +1063,19 @@ export class CatBoomApp {
 
   /** 从被炸/被合成的格子取出伤害猫起点（数量不足时复用格子，营造密集弹幕感） */
   private flyerStarts(
-    event: RoundEvent,
+    board: Board,
     cells: number[],
     min: number,
     max: number,
     at?: (cell: number) => number
   ): Array<{ x: number; y: number; color: number; level: CatLevel }> {
-    const valid = cells.filter((c) => event.before[c]);
+    const valid = cells.filter((c) => board[c]);
     if (valid.length === 0) return [];
     const n = Math.max(min, Math.min(max, valid.length));
     const starts: Array<{ x: number; y: number; color: number; level: CatLevel }> = [];
     for (let k = 0; k < n; k++) {
       const cell = valid[k % valid.length];
-      const cat = event.before[cell] as CatData;
+      const cat = board[cell] as CatData;
       const p = this.cellPoint(at ? at(cell) : cell);
       const jitter = k >= valid.length ? 26 : 0;
       starts.push({
@@ -1458,20 +1458,26 @@ export class CatBoomApp {
       });
       for (const m of matchedVis) m.vis.scale = 1;
 
-      // 本轮真实扣血/扣盾（以规则结果为准），按波次拆给伤害猫
+      // 本轮真实扣血/扣盾（以规则结果为准），按先合成再各波爆发拆给伤害猫
       const defender: 0 | 1 = attacker === 0 ? 1 : 0;
       let hpLeft = Math.max(0, this.state.hp[defender] - event.hp[defender]);
       let shieldLeft = this.state.shield
         ? Math.max(0, this.state.shield[defender] - event.shield[defender])
         : 0;
       const popupColor = event.trueDamage > 0 ? '#9333ea' : '#e54d42';
-      let weightLeft = event.waves.reduce((s, wv) => s + Math.max(0, wv.damage), 0);
+      const mergeWeight = event.waves.length > 0 ? Math.max(0, event.mergeDamage) : 0;
+      let weightLeft =
+        mergeWeight + event.waves.reduce((s, wv) => s + Math.max(0, wv.damage), 0);
 
       const mergeItems: Array<{ vis: CatVisual; sx: number; sy: number; tx: number; ty: number }> = [];
+      const memberCells: number[] = [];
+      const centerOf = new Map<number, number>();
       for (const center of event.centers) {
         const cp = this.cellPoint(center.cell);
         for (const cell of center.members) {
           if (cell === center.cell) continue;
+          memberCells.push(cell);
+          centerOf.set(cell, center.cell);
           const cat = event.before[cell];
           if (!cat) continue;
           const vis = this.visuals.get(cat.id);
@@ -1479,6 +1485,7 @@ export class CatBoomApp {
           mergeItems.push({ vis, sx: vis.x, sy: vis.y, tx: cp.x, ty: cp.y });
         }
       }
+      let mergeShownDamage = 0;
       if (mergeItems.length > 0) {
         this.activeEventPhase = 'merge';
         const hasRainbowCenter = event.centers.some((c) => c.resultLevel === 3);
@@ -1490,7 +1497,82 @@ export class CatBoomApp {
             m.vis.scale = 1 - 0.8 * t;
           }
         });
-        if (event.waves.length > 0) await this.waitSec(0.15);
+
+        // 合成汇聚后立即移除被吸收的成员猫，并在中心原地升格为新大猫/炫彩猫弹跳亮相
+        for (const cell of memberCells) {
+          const cat = event.before[cell];
+          if (cat) this.visuals.delete(cat.id);
+        }
+        const mergedBigs: CatVisual[] = [];
+        for (const center of event.centers) {
+          const upgraded = event.afterMerge[center.cell];
+          if (!upgraded) continue;
+          const cp = this.cellPoint(center.cell);
+          const existing = this.visuals.get(upgraded.id);
+          if (existing) {
+            existing.color = upgraded.color;
+            existing.level = upgraded.level;
+            existing.x = cp.x;
+            existing.y = cp.y;
+            existing.scale = 0.4;
+            existing.alpha = 1;
+            mergedBigs.push(existing);
+          } else {
+            const vis: CatVisual = {
+              id: upgraded.id,
+              color: upgraded.color,
+              level: upgraded.level,
+              x: cp.x,
+              y: cp.y,
+              scale: 0.4,
+              alpha: 1,
+            };
+            this.visuals.set(vis.id, vis);
+            mergedBigs.push(vis);
+          }
+        }
+        if (mergedBigs.length > 0) {
+          await this.runTween(event.waves.length > 0 ? 0.28 : 0.4, 'backOut', (t) => {
+            for (const v of mergedBigs) v.scale = 0.4 + 0.6 * t;
+          });
+        }
+
+        this.platform.vibrate('light');
+        if (event.waves.length > 0) {
+          // 同轮还有爆发：先结算合成伤害猫与战报明细，再紧接着引爆
+          const frac = weightLeft > 0 ? mergeWeight / weightLeft : 0;
+          const hpShare = Math.round(hpLeft * frac);
+          const shieldShare = Math.round(shieldLeft * frac);
+          hpLeft -= hpShare;
+          shieldLeft -= shieldShare;
+          weightLeft -= mergeWeight;
+          this.launchDamageFlyers(
+            this.flyerStarts(event.before, memberCells, 5, 16, (c) => centerOf.get(c) ?? c),
+            defender,
+            hpShare,
+            shieldShare,
+            '#ffb347',
+            popupColor
+          );
+          if (event.mergeDamage > 0) {
+            mergeShownDamage = event.mergeDamage;
+            const mergeTag = hasRainbowCenter ? '先合炫彩猫' : '先合大猫';
+            this.pushComboLog(event.mergeDamage, mergeTag, '#d97706');
+          }
+          await this.waitSec(0.18);
+        } else {
+          // 纯合成：被合进大猫的小猫从合成中心飞出
+          this.launchDamageFlyers(
+            this.flyerStarts(event.before, memberCells, 6, 20, (c) => centerOf.get(c) ?? c),
+            defender,
+            hpLeft,
+            shieldLeft,
+            '#ffb347',
+            popupColor
+          );
+          hpLeft = 0;
+          shieldLeft = 0;
+        }
       }
 
       let waveShownDamage = 0;
@@ -1500,7 +1582,7 @@ export class CatBoomApp {
           const wave = event.waves[w];
           this.activeWaveIndex = w;
           const pulseTargets = wave.sources
-            .map((c) => event.before[c])
+            .map((c) => event.afterMerge[c])
             .filter((c): c is CatData => Boolean(c))
             .map((c) => this.visuals.get(c.id))
             .filter((v): v is CatVisual => Boolean(v));
@@ -1516,7 +1598,7 @@ export class CatBoomApp {
           const sourceSet = new Set(wave.sources);
           const shakers = wave.cells
             .filter((c) => !sourceSet.has(c))
-            .map((c) => event.before[c])
+            .map((c) => event.afterMerge[c])
             .filter((c): c is CatData => Boolean(c))
             .map((c) => this.visuals.get(c.id))
             .filter((v): v is CatVisual => Boolean(v))
@@ -1556,7 +1638,7 @@ export class CatBoomApp {
           shieldLeft -= shieldShare;
           weightLeft -= wWeight;
           this.launchDamageFlyers(
-            this.flyerStarts(event, wave.cells, 8, 28),
+            this.flyerStarts(event.afterMerge, wave.cells, 8, 28),
             defender,
             hpShare,
             shieldShare,
@@ -1564,35 +1646,20 @@ export class CatBoomApp {
             popupColor
           );
 
+          // 下一波即将二次引爆的大猫/炫彩猫保留到下一波蓄力爆炸后再移除
+          const nextWaveSources = new Set(event.waves[w + 1]?.sources ?? []);
           for (const cell of wave.cells) {
-            const orig = event.before[cell];
+            if (nextWaveSources.has(cell)) continue;
+            const orig = event.afterMerge[cell];
+            if (orig) this.visuals.delete(orig.id);
+          }
+          for (const src of wave.sources) {
+            const orig = event.afterMerge[src];
             if (orig) this.visuals.delete(orig.id);
           }
           await this.waitSec(wave.wave === 0 ? 0.6 : 0.65);
         }
         this.activeWaveIndex = -1;
-      } else {
-        this.platform.vibrate('light');
-        // 纯合成：被合进大猫的小猫从合成中心飞出
-        const memberCells: number[] = [];
-        const centerOf = new Map<number, number>();
-        for (const center of event.centers) {
-          for (const cell of center.members) {
-            if (cell === center.cell) continue;
-            memberCells.push(cell);
-            centerOf.set(cell, center.cell);
-          }
-        }
-        this.launchDamageFlyers(
-          this.flyerStarts(event, memberCells, 6, 20, (c) => centerOf.get(c) ?? c),
-          defender,
-          hpLeft,
-          shieldLeft,
-          '#ffb347',
-          popupColor
-        );
-        hpLeft = 0;
-        shieldLeft = 0;
       }
 
       // 将本轮最终结算伤害（含纯合成/连锁加成/真伤/减伤修正）精确对齐至战报卡
@@ -1604,7 +1671,7 @@ export class CatBoomApp {
         const comboTag = event.bonus > 0 ? ` · 连锁+${event.bonus}` : '';
         this.pushComboLog(event.damage, `${mergeTag}${comboTag}`, '#d97706');
       } else {
-        const delta = event.damage - waveShownDamage;
+        const delta = event.damage - (mergeShownDamage + waveShownDamage);
         if (delta > 0) {
           const extraTag =
             event.trueDamage > 0
@@ -1627,23 +1694,6 @@ export class CatBoomApp {
       this.state.hp = [event.hp[0], event.hp[1]];
       if (this.state.shield) {
         this.state.shield = [event.shield[0], event.shield[1]];
-      }
-
-      const newBigs: CatVisual[] = [];
-      for (const center of event.centers) {
-        if (!center.survives) continue;
-        const cat = event.afterClear[center.cell];
-        if (!cat) continue;
-        const vis = this.visuals.get(cat.id);
-        if (vis) {
-          vis.scale = 0.4;
-          newBigs.push(vis);
-        }
-      }
-      if (newBigs.length > 0) {
-        await this.runTween(0.4, 'backOut', (t) => {
-          for (const v of newBigs) v.scale = 0.4 + 0.6 * t;
-        });
       }
 
       for (const move of event.moves) {

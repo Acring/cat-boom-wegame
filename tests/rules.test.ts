@@ -103,7 +103,34 @@ function runTests() {
     } else if (id === 15) {
       check(ev.waves.length >= 2 && ev.waves[0].kind === 'beam' && ev.waves[1].kind === 'rainbow', 'Wave 0 beam hitting rainbow cat should trigger Wave 1 rainbow detonation');
     } else if (id === 16) {
-      check(ev.centers.length === 1 && !ev.centers[0].survives, 'Blast covering concurrent pure merge center should destroy center');
+      const mergedCenter = ev.centers[0];
+      check(
+        ev.centers.length === 1 && mergedCenter.resultLevel === 2 && !mergedCenter.survives,
+        'Concurrent merge center hit by blast must first upgrade to level 2 and then be destroyed'
+      );
+      check(
+        ev.afterMerge[mergedCenter.cell]?.level === 2,
+        'afterMerge snapshot must contain upgraded level-2 cat at merge center'
+      );
+      check(ev.mergeDamage === 2, 'Concurrent 3-cat merge must deal 2 merge damage before blast');
+      check(
+        ev.waves.length >= 2 &&
+          ev.waves[0].kind === 'beam' &&
+          ev.waves[1].kind === 'ring' &&
+          ev.waves[1].sources.includes(mergedCenter.cell),
+        'Newly merged big cat hit by Wave 0 must chain-detonate in Wave 1'
+      );
+      check(
+        new Set(ev.cleared).size === ev.cleared.length,
+        'Cleared cells must never contain duplicates across merge and blast phases'
+      );
+      for (const m of mergedCenter.members) {
+        if (m === mergedCenter.cell) continue;
+        check(
+          !ev.waves[0].cells.includes(m),
+          'Cells already consumed by merge must not be counted again in Wave 0 blast cells'
+        );
+      }
     }
 
     const res = resolveSwap(st, a, b);
@@ -213,6 +240,56 @@ function runTests() {
         check(detKeys.has(line.cells.join(',')), 'High-heat refill must never create new immediate 3+ matches');
       }
     }
+  }
+
+  // 9. 同轮「先合成炫彩猫 → 再遭宽光束引爆触发 Wave 1 六向核爆」专项验证
+  {
+    const st = newGame(9001);
+    const fillColors = [1, 3, 4];
+    for (let i = 0; i < CELL_COUNT; i++) {
+      const [q, r] = coord(i);
+      st.board[i] = { id: i + 1, color: fillColors[(q + 2 * (r + 10)) % 3], level: 1 };
+    }
+    // 交换 (2,2) 与 (3,1) 后：
+    // 列 2 形成橘色 2+1+1 宽光束向下爆发；列 3 形成绿色 5 连先合出 3 级炫彩猫在 (3,1)，随即被 Wave 0 命中并在 Wave 1 触发 6 向核爆
+    const swapA = index(2, 2);
+    const swapB = index(3, 1);
+    st.board[index(2, 1)] = { id: 101, color: 0, level: 2 };
+    st.board[swapA] = { id: 102, color: 2, level: 1 };
+    st.board[index(2, 3)] = { id: 103, color: 0, level: 1 };
+    st.board[index(3, -1)] = { id: 104, color: 2, level: 1 };
+    st.board[index(3, 0)] = { id: 105, color: 2, level: 1 };
+    st.board[swapB] = { id: 106, color: 0, level: 1 };
+    st.board[index(3, 2)] = { id: 107, color: 2, level: 1 };
+    st.board[index(3, 3)] = { id: 108, color: 2, level: 1 };
+    st.nextId = 200;
+
+    check(matches(st.board).length === 0, 'Rainbow merge-then-blast test board must have no initial matches');
+    check(validSwap(st, swapA, swapB), 'Rainbow merge-then-blast swap must be valid');
+    const prev = previewSwap(st, swapA, swapB);
+    check(prev.valid && prev.event !== undefined, 'Rainbow merge-then-blast preview must succeed');
+    const ev = prev.event!;
+    check(
+      ev.centers.length === 1 &&
+        ev.centers[0].cell === swapB &&
+        ev.centers[0].resultLevel === 3 &&
+        !ev.centers[0].survives,
+      '5-cat concurrent merge must first upgrade center to level-3 rainbow cat and then be detonated'
+    );
+    check(ev.afterMerge[swapB]?.level === 3, 'afterMerge must reflect level-3 rainbow cat at center');
+    check(ev.mergeDamage === 4, '5-cat merge must deal 4 merge damage before blast');
+    check(
+      ev.waves.length >= 2 &&
+        ev.waves[0].kind === 'beam' &&
+        ev.waves[1].kind === 'rainbow' &&
+        ev.waves[1].sources.includes(swapB) &&
+        ev.waves[1].rays.length === 6,
+      'Newly merged rainbow cat hit by Wave 0 must trigger 6-direction rainbow detonation in Wave 1'
+    );
+    check(
+      new Set(ev.cleared).size === ev.cleared.length,
+      'Rainbow merge-then-blast must never double-clear any cell'
+    );
   }
 
   console.log(`ALL RULES TESTS PASSED (${assertions} assertions)`);

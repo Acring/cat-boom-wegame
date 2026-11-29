@@ -742,7 +742,7 @@ export function applyPlayerPostTurnRelics(
 
   for (const ev of events) {
     for (const center of ev.centers) {
-      if (!center.survives) continue;
+      // 同轮先合成再引爆：只要合成成功即触发合成流祝福（即使该新大猫随后被同轮爆发连带引爆）
       mergedAny = true;
       if (has('paw_shield')) {
         shieldGained += center.resultLevel === 3 ? 15 : 6;
